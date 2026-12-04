@@ -29,7 +29,7 @@
 
 Sistem dirancang tahan terhadap kondisi perkebunan berbukit dengan sumber listrik **PLTS (Panel Surya + Aki 12V)** serta koneksi internet kebun yang dapat sewaktu-waktu putus:
 - **Memantau 7 Parameter Tanah:** Kelembapan Air (*Moisture*), Suhu Tanah, Daya Hantar Listrik (*EC*), Keasaman (*pH*), Nitrogen (*N*), Fosfor (*P*), dan Kalium (*K*).
-- **Irigasi Pintar Anti-Hujan & Anti-Banjir:** Penyiraman terjadwal otomatis dibatalkan bila cuaca sedang hujan atau tanah sudah lembap (`≥ 45%`).
+- **Irigasi Pintar Anti-Banjir (*Smart Rain Delay* + Sensor Tanah):** Penyiraman otomatis ditahan jika tanah sudah lembap (`≥ 45%`), dan bila API cuaca mendeteksi hujan saat tanah masih kering, sistem menunda **30 menit** untuk verifikasi ulang lewat sensor tanah fisik.
 - **Tetap Berjalan Saat Internet Mati (*Offline-Resilient*):** Dilengkapi modul jam berbaterai **RTC DS3231**, penyimpanan jadwal offline di **NVS Flash**, dan penyimpanan log grafik offline di **LittleFS**.
 - **Layar LCD 20x4 Hemat Daya di Kebun:** Petani bisa menekan 1 tombol untuk melihat kondisi tanah & pompa langsung di box alat tanpa perlu membuka HP.
 
@@ -105,7 +105,7 @@ Berikut teknologi aktual yang digunakan di seluruh lapisan sistem SITANI.ID bese
 | **Sore Hari (`16:00 – 17:30 WIB`)** ⭐ | **Dianjurkan saat kemarau** (Jadwal bawaan: `16:30 WIB`) | Memulihkan kelembapan tanah yang hilang akibat panas siang tanpa memicu penguapan berlebih. |
 | **Siang Terik (`11:00 – 14:30 WIB`)** | **Hindari** | Air cepat menguap sebelum meresap dan selisih suhu dapat membuat tanaman stres. |
 | **Tengah Malam (`21:00 – 04:00 WIB`)** | **Hindari** | Air tertahan hingga pagi meningkatkan risiko jamur dan busuk akar (*root rot*). |
-| **Saat Hujan / Tanah Sudah `≥ 45%`** | **Otomatis Dibatalkan** | Tanah sudah jenuh air; menyiram lagi hanya memboroskan listrik/air dan melarutkan pupuk (*leaching*). |
+| **Saat Tanah Sudah `≥ 45%` / Hujan Deras** | **Otomatis Dibatalkan / Ditunda 30 Mnt** | Tanah sudah jenuh air; bila baru gejala hujan di API cuaca, sistem menunda 30 menit untuk memastikan apakah hujan benar membasahi tanah (`≥ 45%`). |
 
 > **Durasi Aman Penyiraman:**  
 > Rekomendasi irigasi tetes kopi Robusta adalah **15–30 menit** per sesi (atau **45 menit** saat puncak kemarau). Di hardware ESP32 dipasang pengaman batas keras **maksimal 60 menit** per siklus (`MAX_PUMP_DURATION_SEC = 3600` detik).
@@ -188,13 +188,13 @@ Agar sistem tetap cepat merespons petani **tanpa** memboroskan memori Flash ESP3
 
 ---
 
-### B. Logika Keputusan Saat Jam Jadwal Tiba (2-Layer Hybrid Interlock)
+### B. Logika Keputusan Saat Jam Jadwal Tiba (*Smart Rain Delay 30 Menit + Sensor Tanah*)
 
 | Skenario Saat Jam Jadwal (misal `06:30 WIB`) | Status Cuaca / Tanah | Hasil Pompa | Penjelasan |
 |---|---|---|---|
 | **1. Online, Cerah, Tanah Kering** | Tidak hujan & Moisture `< 45%` | **MENYALA** | Server menyalakan pompa sesuai durasi jadwal di DB. |
-| **2. Online, Sedang Hujan** | Open-Meteo `rain > 0.1 mm` / kode hujan | **TIDAK MENYALA** | Dibatalkan Lapis 1 (Cuaca Online); tercatat di *Valve Log* (`Dilewati: Hujan`). |
-| **3. Online, Habis Hujan / Tanah Basah** | Cerah, tapi Moisture `≥ 45%` | **TIDAK MENYALA** | Dibatalkan Lapis 2 (Sensor Tanah); tercatat di *Valve Log* (`Dilewati: Tanah Basah`). |
+| **2. Online, API Mendeteksi Hujan (Tanah Kering)** | Open-Meteo `rain > 0.1 mm`, Moisture `< 45%` | **DITUNDA 30 MENIT** | Sistem menunda ke `07:00` lalu mengecek ulang sensor tanah: jika meresap jadi basah (`≥ 45%`) → **batal**; jika API salah / hanya hujan sebentar dan tanah tetap kering (`< 45%`) → **pompa MENYALA**. |
+| **3. Online, Tanah Sudah Basah** | Moisture `≥ 45%` | **TIDAK MENYALA** | Langsung dibatalkan oleh sensor tanah fisik (*Ground Truth*); tercatat di *Valve Log* (`Dilewati: Tanah Basah`). |
 | **4. Offline, Tanah Kering** | Wi-Fi mati, Moisture `< 45%` | **MENYALA** | ESP32 memakai jam **RTC DS3231** + jadwal NVS menyalakan pompa mandiri. |
 | **5. Offline, Tanah Sudah Basah (Hujan)** | Wi-Fi mati, Moisture `≥ 45%` | **TIDAK MENYALA** | Sensor tanah terhubung kabel langsung ke ESP32, jadi proteksi tetap aktif tanpa internet. |
 | **6. Petani Tekan Tombol Manual Saat Hujan** | Kondisi apa pun (Online) | **TETAP MENYALA** | Kendali manual selalu mengutamakan keputusan langsung pengguna (*override*). |

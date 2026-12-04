@@ -21,10 +21,10 @@ Sistem dirancang secara khusus untuk kebutuhan perkebunan kopi berbukit bertenag
    - Pompa baru aktif ketika menekan tombol utama *"Nyalakan Pompa (X Menit)"*.
    - **Proteksi Countdown Aktif**: Saat pompa berjalan, tombol preset terkunci (*disabled*) sehingga tidak akan mereset hitung mundur secara tidak sengaja.
    - **Sinkronisasi Multi-Dashboard Real-Time**: Countdown tersinkronisasi detik demi detik antara Dashboard Petani, Dashboard Admin, dan Dashboard Mitra/ITERA berbasis server timestamp `pump_turn_off_at`.
-3. **Jadwal Siram Otomatis (Online + Offline RTC) & Anti-Hujan**:
+3. **Jadwal Siram Otomatis (Online + Offline RTC) & Smart Rain Delay**:
    - **Saat Online (Server Scheduler `sitani:run-schedules` tiap 1 menit):**
-     - **Lapis 1 (Cuaca Online Open-Meteo):** Mengecek curah hujan & kode cuaca Air Naningan; jika terdeteksi hujan, penyiraman otomatis dibatalkan & dicatat ke *Valve Logs*.
-     - **Lapis 2 (Sensor Tanah Soil 7-in-1):** Jika kelembapan tanah sudah basah (`>= soil_threshold`), penyiraman dilewati.
+     - **Sensor Tanah sebagai Penentu Akhir (*Ground Truth*):** Jika kelembapan tanah sudah basah (`>= soil_threshold`), penyiraman langsung dilewati.
+     - **Smart Rain Delay 30 Menit (Open-Meteo):** Jika tanah kering namun API cuaca mendeteksi hujan, sistem menunda **30 menit** lalu memeriksa ulang sensor tanah fisik. Bila hujan benar membasahi tanah (`>= 45%`), jadwal dibatalkan; bila API meleset atau hanya hujan sebentar (`< 45%`), pompa tetap menyala.
    - **Saat Offline (Cadangan Lokal ESP32 + RTC DS3231):**
      - Daftar jadwal dan `soil_threshold` otomatis disinkronkan ke memori Flash NVS ESP32 (`Preferences`) dan waktu RTC disinkronkan dengan NTP WIB.
      - Ketika internet/WiFi mati, ESP32 mengeksekusi jadwal secara mandiri via **RTC DS3231** sambil tetap menahan penyiraman bila tanah lokal sudah basah.

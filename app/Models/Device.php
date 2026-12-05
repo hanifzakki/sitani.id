@@ -61,9 +61,9 @@ class Device extends Model
             return false;
         }
 
-        // ESP32 mengirim data setiap 20-30 detik.
-        // Jika dalam 50 detik tidak ada kabar, anggap ESP32 offline/mati.
-        $freshnessWindow = 50;
+        // ESP32 mengirim heartbeat /status setiap 30 detik.
+        // Jika dalam 75 detik tidak ada kabar, anggap ESP32 offline/mati.
+        $freshnessWindow = 75;
         $now = now();
 
         return $this->last_seen->greaterThanOrEqualTo($now->copy()->subSeconds($freshnessWindow))
@@ -76,7 +76,7 @@ class Device extends Model
             return false;
         }
 
-        $freshnessWindow = max(90, ((int) ($this->interval_sec ?? 30) * 2) + 15);
+        $freshnessWindow = max(120, ((int) ($this->interval_sec ?? 30) * 3));
         $now = now();
 
         return $this->network_status_at->greaterThanOrEqualTo($now->copy()->subSeconds($freshnessWindow))

@@ -106,7 +106,7 @@ class SensorController extends Controller
             'device_code' => $device->device_code,
             'is_online' => $isOnline,
             'last_seen' => $device->last_seen
-                ? $device->last_seen->format('d M Y, H:i:s') . ' WIB'
+                ? $device->last_seen->copy()->timezone('Asia/Jakarta')->format('d M Y, H:i:s') . ' WIB'
                 : 'Belum pernah aktif',
             'last_seen_diff' => $device->isOnline()
                 ? $device->last_seen->diffForHumans()
@@ -114,7 +114,7 @@ class SensorController extends Controller
             'data_available' => $latest !== null,
             'data_is_fresh' => $hasFreshSensorData,
             'data_updated_at' => $latest
-                ? $latest->created_at->format('d M Y, H:i:s') . ' WIB'
+                ? $latest->created_at->copy()->timezone('Asia/Jakarta')->format('d M Y, H:i:s') . ' WIB'
                 : null,
             'data_updated_diff' => $latest?->created_at?->diffForHumans(),
             'available_parameters' => [
@@ -146,7 +146,7 @@ class SensorController extends Controller
             // Status Pompa & Jadwal
             'pump_status' => $isOn ? 1 : 0,
             'pump_duration' => $device->pump_duration ?? null,
-            'pump_turn_off_at' => $device->pump_turn_off_at ? $device->pump_turn_off_at->format('H:i') : null,
+            'pump_turn_off_at' => $device->pump_turn_off_at ? $device->pump_turn_off_at->copy()->timezone('Asia/Jakarta')->format('H:i') : null,
             'remaining_seconds' => $remainingSeconds,
             'auto_irrigation' => (bool)($device->auto_irrigation ?? true),
         ], 200);
@@ -181,7 +181,7 @@ class SensorController extends Controller
         $readings = $query->orderBy('created_at', 'desc')->take($limit)->get()->reverse()->values();
 
         $labels = $readings->map(function ($item) use ($dateFormat) {
-            return $item->created_at->format($dateFormat);
+            return $item->created_at->copy()->timezone('Asia/Jakarta')->format($dateFormat);
         });
 
         return response()->json([
@@ -222,7 +222,9 @@ class SensorController extends Controller
         $formatted = $logs->map(function ($log) {
             return [
                 'id' => $log->id,
-                'time' => $log->started_at ? $log->started_at->format('d M, H:i') . ' WIB' : $log->created_at->format('d M, H:i') . ' WIB',
+                'time' => $log->started_at
+                    ? $log->started_at->copy()->timezone('Asia/Jakarta')->format('d M, H:i') . ' WIB'
+                    : $log->created_at->copy()->timezone('Asia/Jakarta')->format('d M, H:i') . ' WIB',
                 'duration' => $log->duration ?? '15 menit',
                 'source' => $log->source ?? 'IoT Otomatis',
                 'triggered_by' => $log->triggered_by ?? '-',
@@ -402,7 +404,7 @@ class SensorController extends Controller
             foreach ($readings as $row) {
                 fputcsv($file, [
                     $row->id,
-                    $row->created_at->format('Y-m-d H:i:s'),
+                    $row->created_at->copy()->timezone('Asia/Jakarta')->format('Y-m-d H:i:s'),
                     $deviceCode,
                     $row->moisture,
                     $row->temperature,

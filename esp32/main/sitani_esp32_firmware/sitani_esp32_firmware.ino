@@ -39,7 +39,7 @@
 // -----------------------------------------------------------------------------
 // KONFIGURASI PERANGKAT & JARINGAN
 // -----------------------------------------------------------------------------
-#define FIRMWARE_VERSION     "v1.9.0"
+#define FIRMWARE_VERSION     "v1.9.3"
 #define DEVICE_ID            "SITANI-01"
 #define PLANTATION_TOPIC_PFX "sitani/kebun1"
 
@@ -68,7 +68,7 @@ const char* MQTT_PASS     = "device_secure_token";
 
 #define PIN_I2C_SDA        21   // I2C SDA (RTC DS3231 & LCD 20x4)
 #define PIN_I2C_SCL        22   // I2C SCL (RTC DS3231 & LCD 20x4)
-#define PIN_BUTTON_LCD     23   // Tombol Push Button Layar (Kaki 1 -> GPIO 23, Kaki 2 -> GND)
+// #define PIN_BUTTON_LCD     23   // Tombol Push Button Layar (Kaki 1 -> GPIO 23, Kaki 2 -> GND) - DISABLED: LCD permanen ON
 
 #define MODBUS_SLAVE_ID    1    // Slave ID sensor (default pabrikan = 1)
 #define MODBUS_BAUDRATE    4800 // Baudrate sensor (uji coba confirmed 4800)
@@ -90,16 +90,15 @@ bool          pumpState       = false;
 unsigned long pumpStartTime   = 0;
 unsigned long pumpDurationSec = 0;
 
-// Status & Timer LCD 20x4 (Sleep Mode / Power Saving)
-bool          lcdBacklightOn   = false;
-unsigned long lcdWakeupTime    = 0;
-const unsigned long LCD_TIMEOUT_MS = 30000; // Layar mati otomatis setelah 30 detik
-
-// Debounce Tombol LCD (GPIO 23)
-int           lastBtnReading   = HIGH;
-int           btnCurrentState  = HIGH;
-unsigned long lastDebounceTime = 0;
-const unsigned long DEBOUNCE_DELAY_MS = 50;
+// Status & Timer LCD 20x4 (Always ON + Auto-Recovery dari EMI Relay)
+bool          lcdBacklightOn        = true;
+uint8_t       lcdDetectedAddr       = 0x27;
+unsigned long pendingLcdRecoverAt   = 0;
+unsigned long lastStatusHeartbeatAt = 0;
+unsigned long wifiDisconnectedSince = 0;
+bool          wifiHardResetDone     = false;
+const unsigned long HEARTBEAT_INTERVAL_MS = 30000; // Kirim status WiFi/IP tiap 30 dtk
+bool          wifiTryPrimaryNext    = false;
 
 // Telemetri interval & non-blocking reconnect timers (millis)
 const unsigned long SENSOR_READ_INTERVAL_MS   = 30000;  // Baca sensor lokal tiap 30 detik (LCD & Proteksi Tanah)
@@ -160,9 +159,13 @@ volatile bool hasFreshSoilRead = false;
 // PROTOTIPE FUNGSI
 // -----------------------------------------------------------------------------
 void     setupRelaySafe();
+void     i2cRecoverBus();
+void     recoverLCD();
+void     setLcdScreen(bool turnOn);
 void     initLCD();
 void     updateLCDDisplay();
-void     handleLCDButton();
+void     maintainWiFiNonBlocking();
+void     publishStatusHeartbeat(bool syncSchedule);
 void     initOfflineStorage();
 void     syncRTCWithNTP();
 void     loadSchedulesFromNVS();
@@ -209,8 +212,9 @@ void setup() {
   // 1. FAIL-SAFE PERTAMA: Relay pompa ke posisi aman (MATI) sebelum inisialisasi lain
   setupRelaySafe();
 
-  // 2. Inisialisasi I2C RTC DS3231
+  // 2. Inisialisasi I2C RTC DS3231 + timeout anti-hang 50ms
   Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setTimeOut(50);
   if (!rtc.begin()) {
     rtcReady = false;
     Serial.println("[RTC] Warning: DS3231 tidak terdeteksi! Menggunakan timer internal.");
@@ -247,8 +251,8 @@ void setup() {
   mqttClient.setCallback(mqttCallback);
   mqttClient.setBufferSize(2048);
 
-  // 6. Sinkronisasi NTP Waktu Indonesia Barat (UTC+7) ke RTC DS3231
-  configTime(7 * 3600, 0, "pool.ntp.org", "time.google.com");
+  // 6. Sinkronisasi NTP UTC ke RTC DS3231 (RTC simpan UTC, konversi WIB saat pakai)
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
   if (WiFi.status() == WL_CONNECTED) {
     syncRTCWithNTP();
   }
@@ -296,9 +300,7 @@ void loop() {
     portEXIT_CRITICAL(&soilMux);
 
     lastSoilData = localCopy;
-    if (lcdBacklightOn) {
-      updateLCDDisplay();
-    }
+    updateLCDDisplay();
 
     // Kirim / Simpan untuk grafik tiap 5 menit (atau langsung 1x saat baru boot)
     if (!firstReadingPublished || (now - lastTelemetryLog >= TELEMETRY_LOG_INTERVAL_MS)) {
@@ -315,14 +317,31 @@ void loop() {
     }
   }
 
-  // B. Pertahankan koneksi WiFi non-blocking (millis)
+  // B. Pertahankan koneksi WiFi 100% non-blocking + Auto-Recovery bila radio macet kena EMI
   if (WiFi.status() != WL_CONNECTED) {
-    if (now - lastWiFiReconnectTry >= RECONNECT_INTERVAL_MS) {
-      lastWiFiReconnectTry = now;
-      Serial.println("[WiFi] Reconnecting in background...");
-      connectWiFi();
+    if (wifiDisconnectedSince == 0) {
+      wifiDisconnectedSince = now;
+      wifiHardResetDone = false;
     }
+    // Jika 60 detik gagal konek, reset radio WiFi STA bersih
+    if (!wifiHardResetDone && (now - wifiDisconnectedSince >= 60000UL)) {
+      wifiHardResetDone = true;
+      Serial.println("[WiFi] Radio recovery reset...");
+      WiFi.disconnect(true, true);
+      delay(100);
+      WiFi.mode(WIFI_STA);
+      lastWiFiReconnectTry = 0;
+    }
+    // Jika 3 menit tidak bisa konek dan pompa mati, auto-restart ESP32 agar tidak perlu cabut-colok manual
+    if (!pumpState && (now - wifiDisconnectedSince >= 180000UL)) {
+      Serial.println("[WiFi] Offline > 3 menit, auto-restart ESP32 untuk pemulihan jaringan...");
+      delay(200);
+      ESP.restart();
+    }
+    maintainWiFiNonBlocking();
   } else {
+    wifiDisconnectedSince = 0;
+    wifiHardResetDone = false;
     // Sinkronisasi RTC dengan NTP tiap 6 jam sekali saat online
     if (lastRtcNtpSync == 0 || (now - lastRtcNtpSync >= 21600000UL)) {
       syncRTCWithNTP();
@@ -338,6 +357,12 @@ void loop() {
       // Prioritas Utama: mqttClient.loop() agar perintah ON/OFF relay diterima INSTAN!
       mqttClient.loop();
 
+      // Kirim heartbeat ringan setiap 30 detik agar status WiFi/RSSI/IP di dashboard selalu ONLINE
+      if (now - lastStatusHeartbeatAt >= HEARTBEAT_INTERVAL_MS) {
+        lastStatusHeartbeatAt = now;
+        publishStatusHeartbeat(false);
+      }
+
       // Kirim bertahap antrean log sensor offline jika ada
       flushOfflineLogs();
     }
@@ -349,12 +374,15 @@ void loop() {
   // E. Eksekutor Jadwal Offline via RTC DS3231 + Proteksi Sensor Tanah (saat MQTT offline)
   checkOfflineSchedule();
 
-  // F. Deteksi Tombol Layar LCD (GPIO 23) & Auto-Sleep 30 Detik
-  handleLCDButton();
+  // F. Pemulihan Otomatis LCD setelah lonjakan relay/pompa mereda (atasi EMI kotak-kotak)
+  if (pendingLcdRecoverAt > 0 && now >= pendingLcdRecoverAt) {
+    pendingLcdRecoverAt = 0;
+    recoverLCD();
+  }
 
-  // G. Refresh Layar LCD setiap 1 detik jika layar sedang menyala (hitung mundur & jam)
+  // G. Refresh Layar LCD setiap 1 detik (LCD permanen ON)
   static unsigned long lastLcdRefresh = 0;
-  if (lcdBacklightOn && (now - lastLcdRefresh >= 1000)) {
+  if (now - lastLcdRefresh >= 1000) {
     lastLcdRefresh = now;
     updateLCDDisplay();
   }
@@ -402,30 +430,72 @@ void turnPump(bool state, unsigned long durationSec, const char* trigger) {
                   RELAY_SAFE_LEVEL, trigger);
   }
   publishPumpStatus(trigger);
-  if (lcdBacklightOn) {
-    updateLCDDisplay();
-  }
+  updateLCDDisplay();
+  // Jadwalkan 1x re-init LCD + pemulihan bus I2C setelah lonjakan EMI relay mereda
+  pendingLcdRecoverAt = millis() + 900;
 }
 
 // =============================================================================
-// MANAJEMEN LCD 20x4 I2C & TOMBOL LAYAR (GPIO 23)
+// MANAJEMEN LCD 20x4 I2C (Always ON + I2C Bus & EMI Auto-Recovery)
 // =============================================================================
-void initLCD() {
-  pinMode(PIN_BUTTON_LCD, INPUT_PULLUP);
+void i2cRecoverBus() {
+  Wire.end();
+  pinMode(PIN_I2C_SDA, INPUT_PULLUP);
+  pinMode(PIN_I2C_SCL, OUTPUT);
+  // Kirim 9 clock pulse I2C jika slave LCD/RTC menahan SDA tetap LOW akibat EMI
+  for (int i = 0; i < 9; i++) {
+    digitalWrite(PIN_I2C_SCL, HIGH);
+    delayMicroseconds(10);
+    digitalWrite(PIN_I2C_SCL, LOW);
+    delayMicroseconds(10);
+  }
+  digitalWrite(PIN_I2C_SCL, HIGH);
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setTimeOut(50);
+}
 
-  // Auto-scan address I2C LCD (0x27 atau 0x3F)
+void recoverLCD() {
+  if (mqttClient.connected()) mqttClient.loop();
+  i2cRecoverBus();
+  lcd = LiquidCrystal_I2C(lcdDetectedAddr, 20, 4);
+  lcd.init();
+  lcd.display();
+  lcd.backlight();
+  lcd.clear();
+  lcdBacklightOn = true;
+  updateLCDDisplay();
+  if (mqttClient.connected()) mqttClient.loop();
+  Serial.println("[LCD] Bus I2C & LCD dipulihkan.");
+}
+
+void setLcdScreen(bool turnOn) {
+  (void)turnOn; // Parameter unused - LCD always ON
+  lcd.display();
+  lcd.backlight();
+  lcdBacklightOn = true;
+  updateLCDDisplay();
+  Serial.println("[LCD] Layar MENYALA (Permanen).");
+}
+
+void initLCD() {
+  // Auto-scan address I2C LCD (0x27 -> 0x3F -> full PCF8574 range)
   uint8_t lcdAddr = 0x27;
-  Wire.beginTransmission(0x27);
-  if (Wire.endTransmission() != 0) {
-    Wire.beginTransmission(0x3F);
+  bool found = false;
+  uint8_t candidates[] = {0x27, 0x3F, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21, 0x20, 0x3E, 0x3D, 0x3C, 0x3B, 0x3A, 0x39, 0x38};
+  for (uint8_t i = 0; i < sizeof(candidates); i++) {
+    Wire.beginTransmission(candidates[i]);
     if (Wire.endTransmission() == 0) {
-      lcdAddr = 0x3F;
+      lcdAddr = candidates[i];
+      found = true;
+      break;
     }
   }
 
-  Serial.printf("[LCD] Menginisialisasi LCD 20x4 I2C di alamat 0x%02X...\n", lcdAddr);
+  lcdDetectedAddr = lcdAddr;
+  Serial.printf("[LCD] Alamat I2C: 0x%02X (%s)\n", lcdAddr, found ? "Terdeteksi" : "Default");
   lcd = LiquidCrystal_I2C(lcdAddr, 20, 4);
   lcd.init();
+  lcd.display();
   lcd.backlight();
   lcd.clear();
   lcd.setCursor(0, 0);
@@ -435,108 +505,73 @@ void initLCD() {
   lcd.setCursor(0, 2);
   lcd.printf("FW: %s [0x%02X]", FIRMWARE_VERSION, lcdAddr);
   lcd.setCursor(0, 3);
-  lcd.print("Tombol Layar: G23");
+  lcd.print("LCD: ON Permanent  ");
 
-  // Layar menyala selama 3 detik saat booting agar petani tahu layar berfungsi
   delay(3000);
 
-  // Masuk mode hemat daya (Standby / Layar Mati)
-  lcd.noBacklight();
-  lcd.noDisplay();
-  lcdBacklightOn = false;
-  Serial.println("[LCD] Inisialisasi selesai. Layar masuk mode Standby (Sleep). Tekan GPIO 23 untuk menyalakan.");
+  // LCD tetap menyala permanen
+  setLcdScreen(true);
+  Serial.println("[LCD] LCD permanen aktif (tanpa tombol).");
 }
 
 void updateLCDDisplay() {
-  if (!lcdBacklightOn) return;
-
   // Baris 0: SITANI.ID  07:30 WIB
   char timeBuf[12] = "--:-- WIB";
   if (rtcReady) {
-    DateTime nowRtc = rtc.now();
-    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d WIB", nowRtc.hour(), nowRtc.minute());
+    DateTime nowRtc = rtc.now();  // UTC
+    if (nowRtc.year() >= 2025) {
+      // Konversi UTC -> WIB (+7 jam)
+      time_t utc = nowRtc.unixtime();
+      utc += 7 * 3600;
+      DateTime wib(utc);
+      snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d WIB", wib.hour(), wib.minute());
+    }
   }
-  char line0[21];
-  snprintf(line0, sizeof(line0), "SITANI.ID  %-9s", timeBuf);
+  char raw0[24], line0[21];
+  snprintf(raw0, sizeof(raw0), "SITANI.ID  %s", timeBuf);
+  snprintf(line0, sizeof(line0), "%-20.20s", raw0);
   lcd.setCursor(0, 0);
   lcd.print(line0);
 
   // Baris 1: Tanah: 28.5%  24.8 C
-  char line1[21];
+  char raw1[24], line1[21];
   if (lastSoilData.valid) {
-    snprintf(line1, sizeof(line1), "Tanah: %4.1f%% %4.1f C", lastSoilData.moisture, lastSoilData.temperature);
+    snprintf(raw1, sizeof(raw1), "Tanah:%5.1f%% %4.1f C", lastSoilData.moisture, lastSoilData.temperature);
   } else {
-    snprintf(line1, sizeof(line1), "Tanah:  --.-%%  --.- C");
+    snprintf(raw1, sizeof(raw1), "Tanah: --.-%%  --.- C");
   }
+  snprintf(line1, sizeof(line1), "%-20.20s", raw1);
   lcd.setCursor(0, 1);
   lcd.print(line1);
 
   // Baris 2: pH: 5.5  EC: 136 uS
-  char line2[21];
+  char raw2[24], line2[21];
   if (lastSoilData.valid) {
-    snprintf(line2, sizeof(line2), "pH:%4.1f  EC:%4.0fuS", lastSoilData.ph, lastSoilData.ec);
+    snprintf(raw2, sizeof(raw2), "pH:%4.1f  EC:%4.0fuS", lastSoilData.ph, lastSoilData.ec);
   } else {
-    snprintf(line2, sizeof(line2), "pH: --.-  EC: ----uS");
+    snprintf(raw2, sizeof(raw2), "pH: --.-  EC: ----uS");
   }
+  snprintf(line2, sizeof(line2), "%-20.20s", raw2);
   lcd.setCursor(0, 2);
   lcd.print(line2);
 
-  // Baris 3: Pompa: OFF [WF:OK]  atau Pompa: ON (14:50)
-  char line3[21];
+  // Baris 3: Pompa: OFF [WF:OK] atau Pompa: ON (14:50)
+  char raw3[24], line3[21];
   bool isWifiOk = (WiFi.status() == WL_CONNECTED);
   const char* wfTag = isWifiOk ? "WF:OK" : "WF:NO";
-  
+
   if (pumpState) {
     unsigned long elapsed = (millis() - pumpStartTime) / 1000;
     unsigned long remaining = (elapsed < pumpDurationSec) ? (pumpDurationSec - elapsed) : 0;
     unsigned int m = remaining / 60;
     unsigned int s = remaining % 60;
-    snprintf(line3, sizeof(line3), "Pompa:ON (%02u:%02u) %s", m, s, wfTag);
+    snprintf(raw3, sizeof(raw3), "Pompa:ON (%02u:%02u) %s", m, s, wfTag);
   } else {
-    snprintf(line3, sizeof(line3), "Pompa:OFF   [%s] ", wfTag);
+    snprintf(raw3, sizeof(raw3), "Pompa:OFF   [%s]", wfTag);
   }
+  snprintf(line3, sizeof(line3), "%-20.20s", raw3);
   lcd.setCursor(0, 3);
   lcd.print(line3);
-}
-
-void handleLCDButton() {
-  int reading = digitalRead(PIN_BUTTON_LCD);
-  if (reading != lastBtnReading) {
-    lastDebounceTime = millis();
-  }
-
-  if ((millis() - lastDebounceTime) > DEBOUNCE_DELAY_MS) {
-    if (reading != btnCurrentState) {
-      btnCurrentState = reading;
-
-      // Terdeteksi tombol ditekan (falling edge dari HIGH ke LOW)
-      if (btnCurrentState == LOW) {
-        lcdBacklightOn = !lcdBacklightOn;
-        if (lcdBacklightOn) {
-          lcd.display();
-          lcd.backlight();
-          lcdWakeupTime = millis();
-          updateLCDDisplay();
-          Serial.println("[LCD] Tombol GPIO 23 DITEKAN -> Layar MENYALA (Auto-sleep 30 detik).");
-        } else {
-          lcd.noBacklight();
-          lcd.noDisplay();
-          Serial.println("[LCD] Tombol GPIO 23 DITEKAN -> Layar DIMATIKAN.");
-        }
-      }
-    }
-  }
-  lastBtnReading = reading;
-
-  // Auto-Sleep setelah 30 detik jika layar sedang menyala
-  if (lcdBacklightOn) {
-    if (millis() - lcdWakeupTime >= LCD_TIMEOUT_MS) {
-      lcdBacklightOn = false;
-      lcd.noBacklight();
-      lcd.noDisplay();
-      Serial.println("[LCD] Auto-Sleep: 30 detik berlalu, layar dimatikan otomatis.");
-    }
-  }
 }
 
 void checkPumpFailSafeTimer() {
@@ -662,17 +697,15 @@ void initOfflineStorage() {
 
 void syncRTCWithNTP() {
   struct tm timeinfo;
-  if (!getLocalTime(&timeinfo, 1000)) {
-    return;
-  }
+  if (!getLocalTime(&timeinfo, 1000)) return;  // timeinfo = UTC (configTime offset 0)
   int year = timeinfo.tm_year + 1900;
   if (year < 2025) return;
 
   if (rtcReady) {
     rtc.adjust(DateTime(year, timeinfo.tm_mon + 1, timeinfo.tm_mday,
-                        timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec));
+                        timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec));  // simpan UTC ke RTC
     lastRtcNtpSync = millis();
-    Serial.printf("[RTC] Tersinkronisasi dengan NTP WIB: %04d-%02d-%02d %02d:%02d:%02d\n",
+    Serial.printf("[RTC] Tersinkronisasi dengan NTP UTC: %04d-%02d-%02d %02d:%02d:%02d\n",
                   year, timeinfo.tm_mon + 1, timeinfo.tm_mday,
                   timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
   }
@@ -710,24 +743,29 @@ void checkOfflineSchedule() {
   if (mqttClient.connected()) return;
   if (!rtcReady || !autoIrrigationEnabled || savedScheduleCount == 0) return;
 
-  DateTime nowRtc = rtc.now();
+  DateTime nowRtc = rtc.now();  // UTC
   if (nowRtc.year() < 2025) return;
 
-  int32_t minuteKey = ((int32_t)nowRtc.year() * 1000000L)
-                    + ((int32_t)nowRtc.month() * 10000L)
-                    + ((int32_t)nowRtc.day() * 100L)
-                    + nowRtc.hour();
+  // Konversi UTC -> WIB untuk pengecekan jadwal (jadwal disimpan dalam WIB)
+  time_t utc = nowRtc.unixtime();
+  utc += 7 * 3600;
+  DateTime nowWib(utc);
+
+  int32_t minuteKey = ((int32_t)nowWib.year() * 1000000L)
+                      + ((int32_t)nowWib.month() * 10000L)
+                      + ((int32_t)nowWib.day() * 100L)
+                      + nowWib.hour();
   // Gabungkan hari+jam+menit ke kunci unik harian agar tidak dobel trigger dalam 1 menit
-  int32_t dailyMinuteKey = ((int32_t)nowRtc.day() * 10000L)
-                         + ((int32_t)nowRtc.hour() * 100L)
-                         + nowRtc.minute();
+  int32_t dailyMinuteKey = ((int32_t)nowWib.day() * 10000L)
+                           + ((int32_t)nowWib.hour() * 100L)
+                           + nowWib.minute();
   (void)minuteKey;
 
   if (dailyMinuteKey == lastSchedMinuteKey) return;
 
   for (uint8_t i = 0; i < savedScheduleCount; i++) {
     if (!savedSchedules[i].active) continue;
-    if (savedSchedules[i].hour == nowRtc.hour() && savedSchedules[i].minute == nowRtc.minute()) {
+    if (savedSchedules[i].hour == nowWib.hour() && savedSchedules[i].minute == nowWib.minute()) {
       lastSchedMinuteKey = dailyMinuteKey;
 
       if (pumpState) {
@@ -744,7 +782,7 @@ void checkOfflineSchedule() {
 
       unsigned long durSec = (unsigned long)savedSchedules[i].durationMin * 60UL;
       Serial.printf("[JADWAL OFFLINE] Memicu pompa via RTC pukul %02d:%02d (%u mnt)\n",
-                    nowRtc.hour(), nowRtc.minute(), savedSchedules[i].durationMin);
+                    nowWib.hour(), nowWib.minute(), savedSchedules[i].durationMin);
       turnPump(true, durSec, "JADWAL_OFFLINE_RTC");
       return;
     }
@@ -916,6 +954,41 @@ void connectWiFi() {
   }
 }
 
+void maintainWiFiNonBlocking() {
+  unsigned long now = millis();
+  if (now - lastWiFiReconnectTry < 12000UL) return;
+  lastWiFiReconnectTry = now;
+
+  WiFi.mode(WIFI_STA);
+  if (!wifiTryPrimaryNext || strlen(WIFI_SSID_FALLBACK) == 0) {
+    Serial.printf("[WiFi] Non-blocking connect ke %s...\n", WIFI_SSID_PRIMARY);
+    WiFi.begin(WIFI_SSID_PRIMARY, WIFI_PASS_PRIMARY);
+    wifiTryPrimaryNext = true;
+  } else {
+    Serial.printf("[WiFi] Non-blocking connect ke fallback %s...\n", WIFI_SSID_FALLBACK);
+    WiFi.begin(WIFI_SSID_FALLBACK, WIFI_PASS_FALLBACK);
+    wifiTryPrimaryNext = false;
+  }
+}
+
+void publishStatusHeartbeat(bool syncSchedule) {
+  if (!mqttClient.connected()) return;
+  JsonDocument doc;
+  doc["device_id"]        = DEVICE_ID;
+  doc["status"]           = "ONLINE";
+  doc["firmware_version"] = FIRMWARE_VERSION;
+  doc["ip"]               = WiFi.localIP().toString();
+  doc["mac"]              = WiFi.macAddress();
+  doc["wifi_ssid"]        = WiFi.SSID();
+  doc["wifi_rssi"]        = WiFi.RSSI();
+  if (syncSchedule) {
+    doc["sync_sched"] = true;
+  }
+  char buf[320];
+  serializeJson(doc, buf);
+  mqttClient.publish((String(PLANTATION_TOPIC_PFX) + "/status").c_str(), buf);
+}
+
 void connectMQTT() {
   if (WiFi.status() != WL_CONNECTED) return;
   Serial.print("[MQTT] Menghubungkan ke Mosquitto...");
@@ -932,14 +1005,8 @@ void connectMQTT() {
     mqttClient.subscribe(otaCmdTopic.c_str());
     mqttClient.subscribe(schedTopic.c_str());
 
-    JsonDocument doc;
-    doc["device_id"]        = DEVICE_ID;
-    doc["status"]           = "ONLINE";
-    doc["firmware_version"] = FIRMWARE_VERSION;
-    doc["ip"]               = WiFi.localIP().toString();
-    char buf[256];
-    serializeJson(doc, buf);
-    mqttClient.publish((String(PLANTATION_TOPIC_PFX) + "/status").c_str(), buf);
+    lastStatusHeartbeatAt = millis();
+    publishStatusHeartbeat(true);
   } else {
     Serial.printf(" Gagal, rc=%d. Coba lagi 5s.\n", mqttClient.state());
   }
@@ -980,12 +1047,12 @@ void handleScheduleCommand(const JsonDocument& doc) {
     autoIrrigationEnabled = doc["auto_irrigation"].as<bool>();
   }
 
-  // Jika RTC belum sinkron NTP dan server mengirim unix_time WIB, pakai untuk menyamakan jam RTC
+  // Jika RTC belum sinkron NTP dan server mengirim unix_time UTC, pakai untuk menyamakan jam RTC
   if (!doc["unix_time"].isNull() && rtcReady) {
     DateTime nowRtc = rtc.now();
     if (nowRtc.year() < 2025) {
       uint32_t u = doc["unix_time"].as<uint32_t>();
-      rtc.adjust(DateTime(u + 7 * 3600));
+      rtc.adjust(DateTime(u));  // UTC langsung ke RTC
     }
   }
 
@@ -1058,6 +1125,7 @@ void executeOTA(const char* fileUrl, const char* expectedSha256) {
   Serial.printf("[OTA] Memulai unduhan firmware dari: %s\n", fileUrl);
 
   HTTPClient http;
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
   http.begin(fileUrl);
   int httpCode = http.GET();
 
@@ -1136,21 +1204,29 @@ void executeOTA(const char* fileUrl, const char* expectedSha256) {
 // =============================================================================
 String getISOTimestamp() {
   if (rtcReady) {
-    DateTime now = rtc.now();
+    DateTime now = rtc.now();  // ini UTC
     if (now.year() >= 2025) {
+      // Konversi UTC -> WIB (+7 jam)
+      time_t utc = now.unixtime();
+      utc += 7 * 3600;
+      DateTime wib(utc);
       char buf[30];
       snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d",
-               now.year(), now.month(), now.day(),
-               now.hour(), now.minute(), now.second());
+               wib.year(), wib.month(), wib.day(),
+               wib.hour(), wib.minute(), wib.second());
       return String(buf);
     }
   }
   struct tm timeinfo;
   if (getLocalTime(&timeinfo, 100) && (timeinfo.tm_year + 1900) >= 2025) {
+    // configTime offset 0 = UTC, konversi ke WIB
+    time_t utc = mktime(&timeinfo);
+    utc += 7 * 3600;
+    DateTime wib(utc);
     char buf[30];
     snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d",
-             timeinfo.tm_year + 1900, timeinfo.tm_mon + 1, timeinfo.tm_mday,
-             timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+             wib.year(), wib.month(), wib.day(),
+             wib.hour(), wib.minute(), wib.second());
     return String(buf);
   }
   return "1970-01-01T00:00:00";

@@ -587,20 +587,31 @@
                 const res = await fetch(`/api/sensor/history?device_code=${encodeURIComponent(deviceCode)}&range=${chartRange}`, { cache: 'no-store' });
                 const json = await res.json();
                 if (json.status === 'success' && json.data) {
-                    const rows = json.data;
-                    const labels = rows.map(r => r.time || r.recorded_at || '');
                     const cfg = chartMetricsConfig[chartMetric] || chartMetricsConfig.moisture;
-
-                    chartInstance.data.labels = labels;
-                    chartInstance.data.datasets = cfg.keys.map((k, idx) => ({
-                        label: `${cfg.labels[idx]} (${cfg.unit})`,
-                        data: rows.map(r => r[k] || 0),
-                        borderColor: cfg.colors[idx],
-                        backgroundColor: `${cfg.colors[idx]}15`,
-                        borderWidth: 2,
-                        tension: 0.35,
-                        fill: cfg.keys.length === 1
-                    }));
+                    if (Array.isArray(json.data)) {
+                        const rows = json.data;
+                        chartInstance.data.labels = rows.map(r => r.time || r.recorded_at || '');
+                        chartInstance.data.datasets = cfg.keys.map((k, idx) => ({
+                            label: `${cfg.labels[idx]} (${cfg.unit})`,
+                            data: rows.map(r => r[k] || 0),
+                            borderColor: cfg.colors[idx],
+                            backgroundColor: `${cfg.colors[idx]}15`,
+                            borderWidth: 2,
+                            tension: 0.35,
+                            fill: cfg.keys.length === 1
+                        }));
+                    } else {
+                        chartInstance.data.labels = json.labels || [];
+                        chartInstance.data.datasets = cfg.keys.map((k, idx) => ({
+                            label: `${cfg.labels[idx]} (${cfg.unit})`,
+                            data: json.data[k] || [],
+                            borderColor: cfg.colors[idx],
+                            backgroundColor: `${cfg.colors[idx]}15`,
+                            borderWidth: 2,
+                            tension: 0.35,
+                            fill: cfg.keys.length === 1
+                        }));
+                    }
                     chartInstance.update();
                 }
             } catch (e) {

@@ -959,8 +959,13 @@
                 const res = await fetch(`/api/sensor/history?device_code=${encodeURIComponent(deviceCode)}&range=1d`, { cache: 'no-store' });
                 const json = await res.json();
                 if (json.status === 'success' && json.data) {
-                    chartInstance.data.labels = json.data.map(r => r.time || r.recorded_at || '');
-                    chartInstance.data.datasets[0].data = json.data.map(r => r.moisture || 0);
+                    if (Array.isArray(json.data)) {
+                        chartInstance.data.labels = json.data.map(r => r.time || r.recorded_at || '');
+                        chartInstance.data.datasets[0].data = json.data.map(r => r.moisture || 0);
+                    } else {
+                        chartInstance.data.labels = json.labels || [];
+                        chartInstance.data.datasets[0].data = json.data.moisture || [];
+                    }
                     chartInstance.update();
                 }
             } catch (e) {

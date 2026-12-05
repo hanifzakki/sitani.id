@@ -76,10 +76,18 @@ class MqttListenerCommand extends Command
             ]
         );
 
-        $device->update([
-            'status' => 'online',
+        $sensorUpdate = [
+            'status'    => 'online',
             'last_seen' => now(),
-        ]);
+        ];
+        if (isset($data['wifi_rssi']) || isset($data['ip']) || isset($data['ip_address'])) {
+            $sensorUpdate['network_status_at'] = now();
+            if (isset($data['wifi_rssi'])) $sensorUpdate['wifi_rssi'] = $data['wifi_rssi'];
+            if (isset($data['ip']) || isset($data['ip_address'])) $sensorUpdate['ip_address'] = $data['ip_address'] ?? $data['ip'];
+            if (!empty($data['wifi_ssid'])) $sensorUpdate['wifi_ssid'] = $data['wifi_ssid'];
+            if (!empty($data['firmware_version'])) $sensorUpdate['firmware_version'] = $data['firmware_version'];
+        }
+        $device->update($sensorUpdate);
 
         $createdAt = now();
         if (!empty($data['timestamp'])) {
@@ -127,15 +135,20 @@ class MqttListenerCommand extends Command
         $device = Device::where('device_code', $deviceCode)->first();
         if ($device) {
             $device->update([
-                'status'           => 'online',
-                'last_seen'        => now(),
-                'firmware_version' => $data['firmware_version'] ?? $device->firmware_version,
-                'wifi_rssi'        => $data['wifi_rssi'] ?? $device->wifi_rssi,
-                'ip_address'       => $data['ip_address'] ?? $data['ip'] ?? $device->ip_address,
+                'status'            => 'online',
+                'last_seen'         => now(),
+                'network_status_at' => now(),
+                'firmware_version'  => $data['firmware_version'] ?? $device->firmware_version,
+                'wifi_rssi'         => $data['wifi_rssi'] ?? $device->wifi_rssi,
+                'wifi_ssid'         => !empty($data['wifi_ssid']) ? $data['wifi_ssid'] : $device->wifi_ssid,
+                'ip_address'        => $data['ip_address'] ?? $data['ip'] ?? $device->ip_address,
+                'mac_address'       => $data['mac_address'] ?? $data['mac'] ?? $device->mac_address,
             ]);
 
-            // Sinkronkan jadwal otomatis ke memori lokal ESP32 setiap perangkat online
-            AdminController::publishSchedulesToDevice($device);
+            // Sinkronkan jadwal otomatis ke NVS ESP32 saat perangkat baru konek MQTT
+            if (!empty($data['sync_sched'])) {
+                AdminController::publishSchedulesToDevice($device);
+            }
 
             // Jika sebelumnya Admin menjadwalkan OTA saat alat offline, kirim OTA otomatis sekarang
             if ($device->pending_command === 'ota') {

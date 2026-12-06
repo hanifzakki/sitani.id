@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use App\Models\Device;
+use App\Models\PowerReading;
 use App\Models\SensorReading;
 use App\Models\ValveLog;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -149,7 +150,94 @@ class SensorController extends Controller
             'pump_turn_off_at' => $device->pump_turn_off_at ? $device->pump_turn_off_at->copy()->timezone('Asia/Jakarta')->format('H:i') : null,
             'remaining_seconds' => $remainingSeconds,
             'auto_irrigation' => (bool)($device->auto_irrigation ?? true),
+            // Telemetri Energi PLTS & Baterai (Deye / Solarman Cloud)
+            'plts' => $this->formatPltsPayload($device),
         ], 200);
+    }
+
+    private function formatPltsPayload(Device $device): array
+    {
+        $latestPower = PowerReading::where('device_id', $device->id)->latest('id')->first();
+        $refTime = $latestPower?->source_collected_at ?? $latestPower?->created_at;
+        $isFresh = $refTime !== null
+            && $refTime->greaterThanOrEqualTo(now()->subMinutes(20));
+
+        return [
+            'configured' => $device->hasPltsConfigured(),
+            'provider' => $device->plts_provider ?: 'deye_cloud',
+            'inverter_sn' => $device->plts_inverter_sn ?: '2605282430',
+            'logger_sn' => $device->plts_logger_sn ?: '1245104467',
+            'available' => $latestPower !== null,
+            'is_fresh' => $isFresh,
+            'updated_at' => $refTime
+                ? $refTime->copy()->timezone('Asia/Jakarta')->format('d M Y, H:i') . ' WIB'
+                : null,
+            'updated_diff' => $refTime?->diffForHumans(),
+            'last_sync_at' => $device->plts_last_sync_at
+                ? $device->plts_last_sync_at->copy()->timezone('Asia/Jakarta')->format('d M Y, H:i') . ' WIB'
+                : null,
+            'last_error' => $device->plts_last_error,
+            'battery_soc' => $latestPower?->battery_soc !== null ? round($latestPower->battery_soc, 1) : null,
+            'battery_voltage' => $latestPower?->battery_voltage !== null ? round($latestPower->battery_voltage, 1) : null,
+            'battery_current' => $latestPower?->battery_current !== null ? round($latestPower->battery_current, 1) : null,
+            'battery_charge_power' => $latestPower?->battery_charge_power !== null ? round($latestPower->battery_charge_power, 0) : null,
+            'battery_discharge_power' => $latestPower?->battery_discharge_power !== null ? round($latestPower->battery_discharge_power, 0) : null,
+            'battery_status' => $latestPower?->battery_status ?? 'Standby',
+            'pv_power' => $latestPower?->pv_power !== null ? round($latestPower->pv_power, 0) : null,
+            'load_power' => $latestPower?->load_power !== null ? round($latestPower->load_power, 0) : null,
+            'grid_power' => $latestPower?->grid_power !== null ? round($latestPower->grid_power, 0) : null,
+            'daily_pv_kwh' => $latestPower?->daily_pv_kwh !== null ? round($latestPower->daily_pv_kwh, 2) : null,
+            'daily_charge_kwh' => $latestPower?->daily_charge_kwh !== null ? round($latestPower->daily_charge_kwh, 2) : null,
+            'daily_discharge_kwh' => $latestPower?->daily_discharge_kwh !== null ? round($latestPower->daily_discharge_kwh, 2) : null,
+            'daily_load_kwh' => $latestPower?->daily_load_kwh !== null ? round($latestPower->daily_load_kwh, 2) : null,
+            'device_state' => $latestPower?->device_state,
+        ];
+    }
+
+    // Mengambil riwayat data daya & baterai PLTS (1d, 7d, 30d)
+    public function getPowerHistory(Request $request)
+    {
+        $deviceCode = $request->query('device_code', 'SITANI-01');
+        $range = $request->query('range', '1d');
+
+        $query = PowerReading::whereHas('device', function ($q) use ($deviceCode) {
+            $q->where('device_code', $deviceCode);
+        });
+
+        if ($range === '7d' || $range === '7days') {
+            $query->where('created_at', '>=', now()->subDays(7));
+            $dateFormat = 'd M H:i';
+            $limit = 120;
+        } elseif ($range === '30d' || $range === '1month') {
+            $query->where('created_at', '>=', now()->subDays(30));
+            $dateFormat = 'd M';
+            $limit = 160;
+        } else {
+            $query->where('created_at', '>=', now()->subHours(24));
+            $dateFormat = 'H:i';
+            $limit = 80;
+        }
+
+        $readings = $query->orderByDesc('created_at')->take($limit)->get()->reverse()->values();
+
+        $labels = $readings->map(function ($item) use ($dateFormat) {
+            $ts = $item->source_collected_at ?? $item->created_at;
+
+            return $ts->copy()->timezone('Asia/Jakarta')->format($dateFormat);
+        });
+
+        return response()->json([
+            'status' => 'success',
+            'range' => $range,
+            'labels' => $labels,
+            'data' => [
+                'battery_soc' => $readings->map(fn ($r) => $r->battery_soc ?? 0),
+                'pv_power' => $readings->map(fn ($r) => $r->pv_power ?? 0),
+                'battery_charge_power' => $readings->map(fn ($r) => $r->battery_charge_power ?? 0),
+                'battery_discharge_power' => $readings->map(fn ($r) => $r->battery_discharge_power ?? 0),
+                'load_power' => $readings->map(fn ($r) => $r->load_power ?? 0),
+            ],
+        ]);
     }
 
     // Mengambil riwayat data sensor untuk Chart.js (dengan filter: 1d, 7d, 30d)

@@ -7,10 +7,12 @@ use Illuminate\Http\Request;
 use Illuminate\Http\RedirectResponse;
 use App\Models\Device;
 use App\Models\Firmware;
+use App\Models\PowerReading;
 use App\Models\SensorReading;
 use App\Models\ValveLog;
 use App\Models\Schedule;
 use App\Models\User;
+use App\Services\PltsCloudService;
 
 class AdminController extends Controller
 {
@@ -68,6 +70,9 @@ class AdminController extends Controller
         // Data sensor terakhir (Modbus 7-in-1)
         $latestReading = SensorReading::where('device_id', $selectedDevice->id)->latest()->first();
 
+        // Data daya & baterai PLTS terakhir (Deye / Solarman)
+        $latestPower = PowerReading::where('device_id', $selectedDevice->id)->latest('id')->first();
+
         // Riwayat penyiraman real-time
         $valveLogs = ValveLog::where(function ($query) use ($selectedDevice) {
             $query->where('device_id', $selectedDevice->id)
@@ -82,6 +87,7 @@ class AdminController extends Controller
             'onlineDevices',
             'totalUsers',
             'latestReading',
+            'latestPower',
             'valveLogs',
             'devices',
             'selectedDevice',
@@ -407,6 +413,65 @@ class AdminController extends Controller
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning("Gagal sync jadwal ke MQTT: " . $e->getMessage());
         }
+    }
+
+    // Simpan & Test Koneksi Inverter PLTS (Deye Cloud / Solarman OpenAPI)
+    public function updatePltsConfig(Request $request, $id, PltsCloudService $pltsService): RedirectResponse
+    {
+        $device = Device::findOrFail($id);
+
+        $validated = $request->validate([
+            'plts_provider' => 'required|in:deye_cloud,solarman',
+            'plts_api_base_url' => 'nullable|url|max:255',
+            'plts_app_id' => 'nullable|string|max:120',
+            'plts_app_secret' => 'nullable|string|max:255',
+            'plts_account_email' => 'nullable|string|max:150',
+            'plts_account_password' => 'nullable|string|max:255',
+            'plts_inverter_sn' => 'nullable|string|max:64',
+            'plts_logger_sn' => 'nullable|string|max:64',
+            'plts_station_id' => 'nullable|string|max:64',
+        ]);
+
+        $device->plts_provider = $validated['plts_provider'];
+        $device->plts_api_base_url = $validated['plts_api_base_url'] ?? null;
+        $device->plts_app_id = $validated['plts_app_id'] ?? null;
+        $device->plts_account_email = $validated['plts_account_email'] ?? null;
+        $device->plts_inverter_sn = $validated['plts_inverter_sn'] ?: '2605282430';
+        $device->plts_logger_sn = $validated['plts_logger_sn'] ?: '1245104467';
+        $device->plts_station_id = $validated['plts_station_id'] ?? null;
+        $device->plts_enabled = $request->has('plts_enabled');
+
+        if (! empty($validated['plts_app_secret'])) {
+            $device->setEncryptedPltsSecret('plts_app_secret', $validated['plts_app_secret']);
+        }
+        if (! empty($validated['plts_account_password'])) {
+            $device->setEncryptedPltsSecret('plts_account_password', $validated['plts_account_password']);
+        }
+
+        // Reset cached token agar perubahan kredensial / server langsung diuji
+        $device->plts_access_token = null;
+        $device->plts_token_expires_at = null;
+        $device->plts_last_error = null;
+        $device->save();
+
+        $redirectUrl = route('admin.dashboard') . '?tab=pengaturan&device_code=' . $device->device_code . '#plts-config-section';
+
+        if (! $device->hasPltsConfigured()) {
+            return redirect()->to($redirectUrl)
+                ->with('success', 'Pengaturan PLTS disimpan. Lengkapi AppId, AppSecret, Email, & Password lalu aktifkan untuk mulai menarik data baterai.');
+        }
+
+        $syncResult = $pltsService->syncDevice($device, true);
+        if (! $syncResult['ok']) {
+            return redirect()->to($redirectUrl)
+                ->withErrors(['plts' => 'Konfigurasi tersimpan, namun koneksi ke server PLTS gagal: ' . $syncResult['message']]);
+        }
+
+        $soc = $syncResult['reading']?->battery_soc;
+        $pv = $syncResult['reading']?->pv_power;
+
+        return redirect()->to($redirectUrl)
+            ->with('success', "Inverter Deye terhubung! Data PLTS berhasil ditarik (Baterai: {$soc}%, Panel Surya: {$pv} W).");
     }
 
     private function findScheduleForCurrentDashboard(int $id): Schedule

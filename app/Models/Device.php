@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Crypt;
 
 class Device extends Model
 {
@@ -46,13 +47,30 @@ class Device extends Model
         'pump_turn_off_at',
         'status',
         'last_seen',
+        'plts_provider',
+        'plts_api_base_url',
+        'plts_app_id',
+        'plts_app_secret',
+        'plts_account_email',
+        'plts_account_password',
+        'plts_inverter_sn',
+        'plts_logger_sn',
+        'plts_station_id',
+        'plts_enabled',
+        'plts_access_token',
+        'plts_token_expires_at',
+        'plts_last_sync_at',
+        'plts_last_error',
     ];
 
     protected $casts = [
         'auto_irrigation' => 'boolean',
+        'plts_enabled' => 'boolean',
         'last_seen' => 'datetime',
         'network_status_at' => 'datetime',
         'pump_turn_off_at' => 'datetime',
+        'plts_token_expires_at' => 'datetime',
+        'plts_last_sync_at' => 'datetime',
     ];
 
     public function isOnline(): bool
@@ -96,5 +114,54 @@ class Device extends Model
     public function schedules()
     {
         return $this->hasMany(Schedule::class);
+    }
+
+    public function powerReadings()
+    {
+        return $this->hasMany(PowerReading::class);
+    }
+
+    public function latestPowerReading()
+    {
+        return $this->hasOne(PowerReading::class)->latestOfMany();
+    }
+
+    public function getDecryptedPltsSecret(string $field, ?string $fallback = null): ?string
+    {
+        $raw = $this->{$field} ?? null;
+        if (! $raw) {
+            return $fallback ?: null;
+        }
+
+        try {
+            return Crypt::decryptString($raw);
+        } catch (\Throwable) {
+            return $raw;
+        }
+    }
+
+    public function setEncryptedPltsSecret(string $field, ?string $plain): void
+    {
+        if ($plain === null || $plain === '') {
+            return;
+        }
+
+        $this->{$field} = Crypt::encryptString($plain);
+    }
+
+    public function hasPltsConfigured(): bool
+    {
+        $env = config('services.plts', []);
+        $enabled = $this->plts_enabled || ! empty($env['app_id']);
+        if (! $enabled) {
+            return false;
+        }
+
+        $appId = $this->plts_app_id ?: ($env['app_id'] ?? null);
+        $appSecret = $this->getDecryptedPltsSecret('plts_app_secret', $env['app_secret'] ?? null);
+        $email = $this->plts_account_email ?: ($env['email'] ?? null);
+        $password = $this->getDecryptedPltsSecret('plts_account_password', $env['password'] ?? null);
+
+        return ! empty($appId) && ! empty($appSecret) && ! empty($email) && ! empty($password);
     }
 }

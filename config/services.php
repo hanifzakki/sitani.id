@@ -35,4 +35,16 @@ return [
         ],
     ],
 
+    'plts' => [
+        'provider' => env('PLTS_PROVIDER', 'deye_cloud'),
+        'base_url' => env('PLTS_API_BASE_URL', ''),
+        'app_id' => env('PLTS_APP_ID', ''),
+        'app_secret' => env('PLTS_APP_SECRET', ''),
+        'email' => env('PLTS_ACCOUNT_EMAIL', ''),
+        'password' => env('PLTS_ACCOUNT_PASSWORD', ''),
+        'inverter_sn' => env('PLTS_INVERTER_SN', '2605282430'),
+        'logger_sn' => env('PLTS_LOGGER_SN', '1245104467'),
+        'station_id' => env('PLTS_STATION_ID', ''),
+    ],
+
 ];

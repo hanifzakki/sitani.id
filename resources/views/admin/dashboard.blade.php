@@ -169,9 +169,18 @@
                     <div>
                         <div class="flex items-center space-x-2 flex-wrap">
                             <h2 id="pageTitle" class="text-sm sm:text-base md:text-lg font-black text-slate-900 tracking-tight">Kebun Kopi Head Unit Irigasi</h2>
-                            <span class="hidden lg:inline-flex items-center px-2 py-0.5 bg-slate-100 text-slate-600 text-[10px] font-bold rounded-md border border-slate-200">
-                                <i class="fa-solid fa-solar-panel text-amber-500 mr-1"></i>PLTS: Mandiri Energi
-                            </span>
+                            <button type="button" id="header-plts-badge" onclick="switchTab('pengaturan'); setTimeout(() => document.getElementById('plts-config-section')?.scrollIntoView({behavior:'smooth'}), 180);"
+                                class="hidden lg:inline-flex items-center px-2 py-0.5 bg-amber-50 hover:bg-amber-100 text-amber-800 text-[10px] font-bold rounded-md border border-amber-200 transition cursor-pointer"
+                                title="Klik untuk melihat atau mengatur koneksi inverter PLTS Deye">
+                                <i class="fa-solid fa-solar-panel text-amber-500 mr-1"></i>
+                                <span id="header-plts-text">
+                                    @if($latestPower && $latestPower->battery_soc !== null)
+                                        PLTS: {{ round($latestPower->battery_soc) }}% • PV {{ round($latestPower->pv_power ?? 0) }}W
+                                    @else
+                                        PLTS: {{ $selectedDevice->hasPltsConfigured() ? 'Sinkronisasi...' : 'Hubungkan Deye' }}
+                                    @endif
+                                </span>
+                            </button>
                         </div>
                         <div class="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5 mt-0.5">
                             <span>Sinkron: <strong id="text-last-seen" class="text-slate-700 font-bold">Memuat...</strong></span>
@@ -440,6 +449,130 @@
                         </div>
                     </div>
 
+                    <!-- MONITORING ENERGI PLTS & BATERAI (DEYE OFF-GRID 3.6KW) -->
+                    <div class="bg-white p-5 sm:p-6 rounded-3xl shadow-sm border border-amber-200/80">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+                            <div class="flex items-center space-x-2.5">
+                                <div class="w-9 h-9 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center text-sm">
+                                    <i class="fa-solid fa-solar-panel"></i>
+                                </div>
+                                <div>
+                                    <div class="flex items-center space-x-2">
+                                        <h3 class="font-black text-slate-900 text-base">Energi PLTS &amp; Baterai (Deye Off-Grid 3.6kW)</h3>
+                                        <span id="plts-battery-status-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-slate-100 text-slate-600 border border-slate-200">
+                                            {{ $latestPower?->battery_status ?? 'Menunggu Data' }}
+                                        </span>
+                                    </div>
+                                    <p class="text-xs text-slate-500">SN Inverter: <span class="font-mono font-bold text-slate-700">{{ $selectedDevice->plts_inverter_sn ?? '2605282430' }}</span> • WiFi Logger: <span class="font-mono font-bold text-slate-700">{{ $selectedDevice->plts_logger_sn ?? '1245104467' }}</span></p>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <span id="plts-updated-at" class="text-[11px] font-bold text-slate-500 bg-slate-50 px-3 py-1 rounded-xl border border-slate-200">
+                                    @if($latestPower)
+                                        Update: {{ ($latestPower->source_collected_at ?? $latestPower->created_at)->copy()->timezone('Asia/Jakarta')->format('d M, H:i') }} WIB
+                                    @else
+                                        {{ $selectedDevice->hasPltsConfigured() ? 'Menunggu jadwal tarik data...' : 'Belum terhubung Cloud API' }}
+                                    @endif
+                                </span>
+                                <button type="button" id="plts-setup-cta" onclick="switchTab('pengaturan'); setTimeout(() => document.getElementById('plts-config-section')?.scrollIntoView({behavior:'smooth'}), 180);"
+                                    class="{{ $selectedDevice->hasPltsConfigured() ? 'hidden' : '' }} px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-xs font-black rounded-xl transition shadow-sm flex items-center space-x-1.5">
+                                    <i class="fa-solid fa-plug-circle-bolt text-[11px]"></i>
+                                    <span>Hubungkan API</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="plts-error-note" class="{{ empty($selectedDevice->plts_last_error) ? 'hidden' : '' }} mb-4 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                            <i class="fa-solid fa-triangle-exclamation mr-1.5"></i>
+                            <span id="plts-error-text">{{ $selectedDevice->plts_last_error }}</span>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                            <!-- 1. KAPASITAS BATERAI (SOC %) -->
+                            <div class="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 flex flex-col justify-between">
+                                <div>
+                                    <div class="flex items-center justify-between text-xs font-bold text-slate-500">
+                                        <span>Sisa Kapasitas Baterai</span>
+                                        <i class="fa-solid fa-battery-three-quarters text-emerald-600 text-sm"></i>
+                                    </div>
+                                    <div class="flex items-baseline space-x-1.5 mt-1.5">
+                                        <span id="plts-soc-val" class="text-2xl sm:text-3xl font-black text-slate-900">{{ $latestPower?->battery_soc !== null ? round($latestPower->battery_soc, 1) : '--' }}</span>
+                                        <span class="text-xs font-bold text-slate-500">% SOC</span>
+                                    </div>
+                                </div>
+                                <div class="mt-3">
+                                    <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden mb-1.5">
+                                        <div id="plts-soc-bar" class="h-full bg-emerald-500 rounded-full transition-all duration-500" style="width: {{ $latestPower?->battery_soc !== null ? min(100, max(0, $latestPower->battery_soc)) : 0 }}%;"></div>
+                                    </div>
+                                    <div class="flex justify-between text-[11px] font-semibold text-slate-500">
+                                        <span>Tegangan: <strong id="plts-voltage-val" class="text-slate-800">{{ $latestPower?->battery_voltage !== null ? number_format($latestPower->battery_voltage, 1) : '--' }}</strong> V</span>
+                                        <span>Arus: <strong id="plts-current-val" class="text-slate-800">{{ $latestPower?->battery_current !== null ? number_format($latestPower->battery_current, 1) : '--' }}</strong> A</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- 2. PEMASUKAN BATERAI (CHARGING & PV) -->
+                            <div class="p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200/70 flex flex-col justify-between">
+                                <div>
+                                    <div class="flex items-center justify-between text-xs font-bold text-emerald-800">
+                                        <span>Pemasukan ke Baterai</span>
+                                        <i class="fa-solid fa-arrow-down text-emerald-600 text-sm"></i>
+                                    </div>
+                                    <div class="flex items-baseline space-x-1.5 mt-1.5">
+                                        <span id="plts-charge-val" class="text-2xl sm:text-3xl font-black text-emerald-900">{{ $latestPower?->battery_charge_power !== null ? round($latestPower->battery_charge_power) : '--' }}</span>
+                                        <span class="text-xs font-bold text-emerald-700">W Charging</span>
+                                    </div>
+                                </div>
+                                <div class="mt-3 pt-2.5 border-t border-emerald-200/70 flex justify-between text-[11px] font-semibold text-emerald-800">
+                                    <span>Panel Surya (PV): <strong id="plts-pv-val">{{ $latestPower?->pv_power !== null ? round($latestPower->pv_power) : '--' }}</strong> W</span>
+                                    <span>Hari ini: <strong id="plts-daily-pv">{{ $latestPower?->daily_pv_kwh !== null ? number_format($latestPower->daily_pv_kwh, 2) : '--' }}</strong> kWh</span>
+                                </div>
+                            </div>
+
+                            <!-- 3. PENGGUNAAN BATERAI (DISCHARGING & LOAD) -->
+                            <div class="p-4 rounded-2xl bg-amber-50/50 border border-amber-200/70 flex flex-col justify-between">
+                                <div>
+                                    <div class="flex items-center justify-between text-xs font-bold text-amber-800">
+                                        <span>Penggunaan Baterai</span>
+                                        <i class="fa-solid fa-arrow-up text-amber-600 text-sm"></i>
+                                    </div>
+                                    <div class="flex items-baseline space-x-1.5 mt-1.5">
+                                        <span id="plts-discharge-val" class="text-2xl sm:text-3xl font-black text-amber-900">{{ $latestPower?->battery_discharge_power !== null ? round($latestPower->battery_discharge_power) : '--' }}</span>
+                                        <span class="text-xs font-bold text-amber-700">W Terpakai</span>
+                                    </div>
+                                </div>
+                                <div class="mt-3 pt-2.5 border-t border-amber-200/70 flex justify-between text-[11px] font-semibold text-amber-900">
+                                    <span>Beban/Pompa: <strong id="plts-load-val">{{ $latestPower?->load_power !== null ? round($latestPower->load_power) : '--' }}</strong> W</span>
+                                    <span>Hari ini: <strong id="plts-daily-load">{{ $latestPower?->daily_load_kwh !== null ? number_format($latestPower->daily_load_kwh, 2) : '--' }}</strong> kWh</span>
+                                </div>
+                            </div>
+
+                            <!-- 4. RINGKASAN SIKLUS HARIAN BATERAI -->
+                            <div class="p-4 rounded-2xl bg-slate-50/80 border border-slate-200/80 flex flex-col justify-between">
+                                <div>
+                                    <div class="flex items-center justify-between text-xs font-bold text-slate-500">
+                                        <span>Energi Baterai Harian</span>
+                                        <i class="fa-solid fa-bolt-lightning text-amber-500 text-sm"></i>
+                                    </div>
+                                    <div class="mt-2 space-y-1.5 text-xs">
+                                        <div class="flex justify-between">
+                                            <span class="text-slate-500">Masuk (Charge):</span>
+                                            <strong class="text-emerald-700"><span id="plts-daily-charge">{{ $latestPower?->daily_charge_kwh !== null ? number_format($latestPower->daily_charge_kwh, 2) : '--' }}</span> kWh</strong>
+                                        </div>
+                                        <div class="flex justify-between">
+                                            <span class="text-slate-500">Keluar (Discharge):</span>
+                                            <strong class="text-amber-700"><span id="plts-daily-discharge">{{ $latestPower?->daily_discharge_kwh !== null ? number_format($latestPower->daily_discharge_kwh, 2) : '--' }}</span> kWh</strong>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="mt-3 pt-2 border-t border-slate-200 flex items-center justify-between text-[11px]">
+                                    <span class="text-slate-500">Status Inverter:</span>
+                                    <span id="plts-device-state" class="font-bold text-slate-700">{{ $latestPower?->device_state ?? ($selectedDevice->hasPltsConfigured() ? 'Terjadwal (2 mnt)' : 'Belum Aktif') }}</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- BAGIAN TENGAH: GRAFIK TELEMETRI & KENDALI POMPA REALTIME -->
                     <div class="grid grid-cols-1 lg:grid-cols-3 gap-5 md:gap-6">
 
@@ -465,6 +598,8 @@
                                         <option value="ec">Daya Hantar EC (µS/cm)</option>
                                         <option value="ph">Derajat Keasaman (pH)</option>
                                         <option value="npk">Hara NPK (N, P, K)</option>
+                                        <option value="plts_soc">Baterai PLTS (% SOC)</option>
+                                        <option value="plts_power">Daya PLTS: PV, Charge &amp; Pakai (W)</option>
                                     </select>
 
                                     <!-- Filter Rentang Waktu: 1 Hari, 7 Hari, 1 Bulan -->
@@ -1347,6 +1482,94 @@
                         </div>
                     </div>
 
+                    <!-- SEKSI INTEGRASI INVERTER PLTS DEYE CLOUD / SOLARMAN -->
+                    <div id="plts-config-section" class="bg-white p-5 sm:p-6 rounded-3xl shadow-sm border border-amber-200/80 space-y-5">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                            <div class="flex items-center space-x-3">
+                                <div class="w-10 h-10 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center text-base">
+                                    <i class="fa-solid fa-solar-panel"></i>
+                                </div>
+                                <div>
+                                    <h3 class="font-black text-slate-900 text-base">Integrasi Inverter PLTS &amp; Baterai (Deye / Solarman Cloud)</h3>
+                                    <p class="text-xs text-slate-500 mt-0.5">Tarik data pemasukan PV, pengisian baterai, kapasitas SOC %, dan penggunaan daya secara otomatis.</p>
+                                </div>
+                            </div>
+                            <span class="inline-flex items-center px-3 py-1 rounded-full text-xs font-black {{ $selectedDevice->hasPltsConfigured() ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200' }}">
+                                {{ $selectedDevice->hasPltsConfigured() ? 'Cloud API Aktif' : 'Menunggu Kredensial' }}
+                            </span>
+                        </div>
+
+                        <div class="p-4 rounded-2xl bg-amber-50/70 border border-amber-200 text-xs text-amber-950 space-y-1.5">
+                            <p class="font-black text-amber-900"><i class="fa-solid fa-circle-info mr-1.5"></i>Cara Mendapatkan AppId &amp; AppSecret (Gratis &plusmn;2 Menit):</p>
+                            <ol class="list-decimal list-inside space-y-1 text-amber-900">
+                                <li>Buka <a href="https://developer.deyecloud.com" target="_blank" rel="noopener noreferrer" class="underline font-bold text-amber-800">developer.deyecloud.com</a> (atau portal developer Solarman jika memakai aplikasi Solarman Smart).</li>
+                                <li>Login dengan <strong>email &amp; password akun Deye Cloud</strong> yang sama dengan yang terpasang di HP Anda.</li>
+                                <li>Masuk ke menu <strong>Application &rarr; Create App</strong>, lalu salin <strong>AppId</strong> dan <strong>AppSecret</strong> ke form di bawah ini.</li>
+                            </ol>
+                        </div>
+
+                        <form action="{{ route('admin.devices.plts', $selectedDevice->id) }}" method="POST" class="space-y-4">
+                            @csrf
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Platform Cloud Inverter</label>
+                                    <select name="plts_provider" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none font-semibold">
+                                        <option value="deye_cloud" {{ ($selectedDevice->plts_provider ?? 'deye_cloud') === 'deye_cloud' ? 'selected' : '' }}>Deye Cloud OpenAPI (Direkomendasikan)</option>
+                                        <option value="solarman" {{ ($selectedDevice->plts_provider ?? '') === 'solarman' ? 'selected' : '' }}>Solarman OpenAPI (Smart)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Server Region URL</label>
+                                    <input type="url" name="plts_api_base_url" value="{{ old('plts_api_base_url', $selectedDevice->plts_api_base_url ?? 'https://eu1-developer.deyecloud.com') }}" placeholder="https://eu1-developer.deyecloud.com" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none">
+                                    <p class="text-[10px] text-slate-400 mt-1">Indonesia/Asia umumnya: <code class="font-mono">https://eu1-developer.deyecloud.com</code></p>
+                                </div>
+                                <div class="flex items-center pt-3 md:pt-5">
+                                    <label class="relative inline-flex items-center cursor-pointer">
+                                        <input type="checkbox" name="plts_enabled" value="1" {{ ($selectedDevice->plts_enabled ?? false) ? 'checked' : '' }} class="sr-only peer">
+                                        <div class="w-11 h-6 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
+                                        <span class="ml-3 text-xs font-black text-slate-700">Aktifkan Sinkronisasi PLTS</span>
+                                    </label>
+                                </div>
+
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 uppercase mb-1">AppId Developer</label>
+                                    <input type="text" name="plts_app_id" value="{{ old('plts_app_id', $selectedDevice->plts_app_id ?? '') }}" placeholder="Tempel AppId dari portal Deye/Solarman" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 uppercase mb-1">AppSecret Developer</label>
+                                    <input type="password" name="plts_app_secret" placeholder="{{ $selectedDevice->plts_app_secret ? 'Tersimpan aman (kosongkan jika tidak diubah)' : 'Tempel AppSecret dari portal Deye/Solarman' }}" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Email Akun Deye / Solarman</label>
+                                    <input type="text" name="plts_account_email" value="{{ old('plts_account_email', $selectedDevice->plts_account_email ?? '') }}" placeholder="email@anda.com" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none">
+                                </div>
+
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 uppercase mb-1">Password Akun Deye / Solarman</label>
+                                    <input type="password" name="plts_account_password" placeholder="{{ $selectedDevice->plts_account_password ? 'Tersimpan aman (kosongkan jika tidak diubah)' : 'Password akun login HP' }}" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 uppercase mb-1">SN Inverter Deye</label>
+                                    <input type="text" name="plts_inverter_sn" value="{{ old('plts_inverter_sn', $selectedDevice->plts_inverter_sn ?? '2605282430') }}" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-mono font-bold bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none">
+                                </div>
+                                <div>
+                                    <label class="block text-xs font-bold text-slate-700 uppercase mb-1">WiFi Logger SN</label>
+                                    <input type="text" name="plts_logger_sn" value="{{ old('plts_logger_sn', $selectedDevice->plts_logger_sn ?? '1245104467') }}" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-mono font-bold bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none">
+                                </div>
+                            </div>
+
+                            <div class="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                                <span class="text-[11px] text-slate-500">
+                                    AppSecret &amp; Password dienkripsi di database sebelum disimpan.
+                                </span>
+                                <button type="submit" class="w-full sm:w-auto px-6 py-2.5 bg-amber-500 hover:bg-amber-600 text-white font-black rounded-xl text-sm transition shadow-md flex items-center justify-center space-x-2 active:scale-95">
+                                    <i class="fa-solid fa-bolt"></i>
+                                    <span>Simpan &amp; Test Tarik Data PLTS</span>
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+
                     <!-- DOKUMENTASI API & INTEGRASI HARDWARE ESP32 -->
                     <div class="bg-white p-5 sm:p-6 rounded-3xl shadow-sm border border-slate-200/80">
                         <div class="flex items-center justify-between mb-4">
@@ -1534,11 +1757,13 @@
         }
 
         const chartMetrics = {
-            moisture: { labels: ['Kelembapan Tanah'], keys: ['moisture'], colors: ['#10b981'], unit: '%' },
-            temperature: { labels: ['Suhu Tanah'], keys: ['temperature'], colors: ['#ea580c'], unit: '°C' },
-            ec: { labels: ['Daya Hantar EC'], keys: ['ec'], colors: ['#2563eb'], unit: 'µS/cm' },
-            ph: { labels: ['Derajat Keasaman'], keys: ['ph'], colors: ['#7c3aed'], unit: 'pH' },
-            npk: { labels: ['Nitrogen', 'Fosfor', 'Kalium'], keys: ['nitrogen', 'phosphorus', 'potassium'], colors: ['#059669', '#0d9488', '#d97706'], unit: 'mg/kg' }
+            moisture: { labels: ['Kelembapan Tanah'], keys: ['moisture'], colors: ['#10b981'], unit: '%', endpoint: '/api/sensor/history' },
+            temperature: { labels: ['Suhu Tanah'], keys: ['temperature'], colors: ['#ea580c'], unit: '°C', endpoint: '/api/sensor/history' },
+            ec: { labels: ['Daya Hantar EC'], keys: ['ec'], colors: ['#2563eb'], unit: 'µS/cm', endpoint: '/api/sensor/history' },
+            ph: { labels: ['Derajat Keasaman'], keys: ['ph'], colors: ['#7c3aed'], unit: 'pH', endpoint: '/api/sensor/history' },
+            npk: { labels: ['Nitrogen', 'Fosfor', 'Kalium'], keys: ['nitrogen', 'phosphorus', 'potassium'], colors: ['#059669', '#0d9488', '#d97706'], unit: 'mg/kg', endpoint: '/api/sensor/history' },
+            plts_soc: { labels: ['Kapasitas Baterai (SOC)'], keys: ['battery_soc'], colors: ['#059669'], unit: '%', endpoint: '/api/power/history' },
+            plts_power: { labels: ['Panel Surya (PV)', 'Masuk Baterai', 'Pakai Baterai', 'Beban/Pompa'], keys: ['pv_power', 'battery_charge_power', 'battery_discharge_power', 'load_power'], colors: ['#f59e0b', '#10b981', '#e11d48', '#2563eb'], unit: 'W', endpoint: '/api/power/history' }
         };
         let chartRange = '1d';
         let chartMetric = 'moisture';
@@ -1580,14 +1805,14 @@
             if (!moistureChartInstance) return;
 
             try {
+                const metric = chartMetrics[chartMetric];
                 const params = new URLSearchParams({ device_code: deviceCode, range: chartRange });
-                const response = await fetch(`/api/sensor/history?${params}`, { cache: 'no-store' });
+                const response = await fetch(`${metric.endpoint}?${params}`, { cache: 'no-store' });
                 const result = await response.json();
                 if (!response.ok || result.status !== 'success') {
                     throw new Error(result.message || 'Gagal memuat grafik sensor.');
                 }
 
-                const metric = chartMetrics[chartMetric];
                 moistureChartInstance.data.labels = result.labels || [];
                 moistureChartInstance.data.datasets = metric.keys.map((key, index) => ({
                     label: metric.labels[index],
@@ -1595,7 +1820,7 @@
                     borderColor: metric.colors[index],
                     backgroundColor: `${metric.colors[index]}22`,
                     borderWidth: 2,
-                    fill: chartMetric !== 'npk',
+                    fill: metric.keys.length === 1,
                     tension: 0.3,
                     pointRadius: 2
                 }));
@@ -2263,6 +2488,83 @@
             updateSensorDashboard(emptyData);
         }
 
+        function updatePltsDashboard(plts) {
+            if (!plts) return;
+
+            const available = Boolean(plts.available);
+            const configured = Boolean(plts.configured);
+            const soc = plts.battery_soc;
+            const pv = plts.pv_power;
+
+            const headerText = document.getElementById('header-plts-text');
+            if (headerText) {
+                headerText.textContent = (available && soc !== null)
+                    ? `PLTS: ${Math.round(soc)}% • PV ${Math.round(pv ?? 0)}W`
+                    : (configured ? 'PLTS: Menunggu Data' : 'PLTS: Hubungkan Deye');
+            }
+
+            const setupCta = document.getElementById('plts-setup-cta');
+            if (setupCta) setupCta.classList.toggle('hidden', configured);
+
+            const errorNote = document.getElementById('plts-error-note');
+            const errorText = document.getElementById('plts-error-text');
+            if (errorNote && errorText) {
+                errorNote.classList.toggle('hidden', !plts.last_error);
+                errorText.textContent = plts.last_error || '';
+            }
+
+            const statusBadge = document.getElementById('plts-battery-status-badge');
+            if (statusBadge) {
+                const st = plts.battery_status || 'Standby';
+                const styles = {
+                    Charging: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+                    Discharging: 'bg-amber-100 text-amber-800 border-amber-200',
+                    Standby: 'bg-slate-100 text-slate-600 border-slate-200'
+                };
+                statusBadge.className = `px-2.5 py-0.5 rounded-full text-[10px] font-black border ${styles[st] || styles.Standby}`;
+                statusBadge.textContent = available ? (st === 'Charging' ? 'Mengisi (Charging)' : st === 'Discharging' ? 'Terpakai (Discharging)' : 'Standby') : 'Menunggu Data';
+            }
+
+            const updatedAt = document.getElementById('plts-updated-at');
+            if (updatedAt) {
+                updatedAt.textContent = available && plts.updated_at
+                    ? `Update: ${plts.updated_at}`
+                    : (configured ? 'Menunggu tarik data berikutnya...' : 'Belum terhubung Cloud API');
+            }
+
+            const setText = (id, val, dec = null) => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                el.textContent = (val !== null && val !== undefined)
+                    ? (dec !== null ? Number(val).toFixed(dec) : Math.round(Number(val)))
+                    : '--';
+            };
+
+            setText('plts-soc-val', soc, 1);
+            setText('plts-voltage-val', plts.battery_voltage, 1);
+            setText('plts-current-val', plts.battery_current, 1);
+            setText('plts-charge-val', plts.battery_charge_power);
+            setText('plts-pv-val', pv);
+            setText('plts-discharge-val', plts.battery_discharge_power);
+            setText('plts-load-val', plts.load_power);
+            setText('plts-daily-pv', plts.daily_pv_kwh, 2);
+            setText('plts-daily-load', plts.daily_load_kwh, 2);
+            setText('plts-daily-charge', plts.daily_charge_kwh, 2);
+            setText('plts-daily-discharge', plts.daily_discharge_kwh, 2);
+
+            const socBar = document.getElementById('plts-soc-bar');
+            if (socBar) {
+                const pct = soc !== null && soc !== undefined ? Math.min(100, Math.max(0, Number(soc))) : 0;
+                socBar.style.width = `${pct}%`;
+                socBar.className = `h-full rounded-full transition-all duration-500 ${pct < 25 ? 'bg-rose-500' : pct < 50 ? 'bg-amber-500' : 'bg-emerald-500'}`;
+            }
+
+            const stateEl = document.getElementById('plts-device-state');
+            if (stateEl) {
+                stateEl.textContent = plts.device_state || (configured ? 'Aktif (Sync 2 mnt)' : 'Belum Aktif');
+            }
+        }
+
         async function fetchDashboardData() {
             if (dashboardRequestInProgress) return;
             dashboardRequestInProgress = true;
@@ -2276,6 +2578,7 @@
 
                 updateDeviceIndicators(data);
                 updateSensorDashboard(data);
+                updatePltsDashboard(data.plts);
                 if (data.pump_status !== undefined) {
                     updatePumpControls(Number(data.pump_status) === 1, data.remaining_seconds);
                 }

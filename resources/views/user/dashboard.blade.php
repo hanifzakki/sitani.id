@@ -332,7 +332,72 @@
                         </div>
                     </div>
 
-                    <!-- 5. GRAFIK KELEMBAPAN TANAH (SEDERHANA 24 JAM) -->
+                    <!-- 5. TENAGA SURYA & BATERAI KEBUN (DEYE PLTS) -->
+                    <div class="rounded-3xl border border-amber-200 bg-white p-5 shadow-sm">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-stone-100 pb-3">
+                            <div class="flex items-center gap-2.5">
+                                <div class="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-100 text-amber-600 text-base">
+                                    <i class="fa-solid fa-solar-panel"></i>
+                                </div>
+                                <div>
+                                    <h4 class="font-extrabold text-slate-900 text-sm">Tenaga Surya &amp; Baterai Kebun</h4>
+                                    <p id="petani-plts-desc" class="text-xs text-slate-500">
+                                        @if($latestPower)
+                                            Daya inverter Deye 3.6kW • Update {{ ($latestPower->source_collected_at ?? $latestPower->created_at)->copy()->timezone('Asia/Jakarta')->format('H:i') }} WIB
+                                        @else
+                                            Menunggu sinkronisasi inverter PLTS Deye dari Admin.
+                                        @endif
+                                    </p>
+                                </div>
+                            </div>
+                            <span id="petani-plts-status" class="self-start sm:self-auto rounded-full bg-amber-50 px-3 py-1 text-xs font-black text-amber-800 border border-amber-200">
+                                {{ $latestPower ? ($latestPower->battery_status === 'Charging' ? 'Sedang Mengisi' : ($latestPower->battery_status === 'Discharging' ? 'Sedang Dipakai' : 'Standby')) : 'Belum Terhubung' }}
+                            </span>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4">
+                            <!-- Sisa Baterai -->
+                            <div class="rounded-2xl bg-stone-50 p-3.5 border border-stone-200/70">
+                                <div class="flex items-center justify-between text-xs font-bold text-slate-500">
+                                    <span>Sisa Baterai</span>
+                                    <i class="fa-solid fa-battery-three-quarters text-emerald-600"></i>
+                                </div>
+                                <p class="mt-1.5 text-2xl font-black text-slate-900">
+                                    <span id="petani-plts-soc">{{ $latestPower?->battery_soc !== null ? round($latestPower->battery_soc) : '--' }}</span>%
+                                </p>
+                                <div class="mt-2 h-2 w-full rounded-full bg-stone-200 overflow-hidden">
+                                    <div id="petani-plts-soc-bar" class="h-full rounded-full bg-emerald-500 transition-all" style="width: {{ $latestPower?->battery_soc !== null ? min(100, max(0, $latestPower->battery_soc)) : 0 }}%;"></div>
+                                </div>
+                                <p class="mt-1.5 text-[11px] text-slate-500">Tegangan: <strong id="petani-plts-volt">{{ $latestPower?->battery_voltage !== null ? number_format($latestPower->battery_voltage, 1) : '--' }}</strong> V</p>
+                            </div>
+
+                            <!-- Pemasukan Baterai & Surya -->
+                            <div class="rounded-2xl bg-emerald-50/60 p-3.5 border border-emerald-200/70">
+                                <div class="flex items-center justify-between text-xs font-bold text-emerald-800">
+                                    <span>Pemasukan Listrik</span>
+                                    <i class="fa-solid fa-sun text-amber-500"></i>
+                                </div>
+                                <p class="mt-1.5 text-2xl font-black text-emerald-900">
+                                    +<span id="petani-plts-charge">{{ $latestPower?->battery_charge_power !== null ? round($latestPower->battery_charge_power) : '--' }}</span> <span class="text-xs font-bold text-emerald-700">W</span>
+                                </p>
+                                <p class="mt-2 text-[11px] text-emerald-800">Panel Surya: <strong id="petani-plts-pv">{{ $latestPower?->pv_power !== null ? round($latestPower->pv_power) : '--' }}</strong> W</p>
+                            </div>
+
+                            <!-- Penggunaan Baterai & Pompa -->
+                            <div class="rounded-2xl bg-amber-50/60 p-3.5 border border-amber-200/70">
+                                <div class="flex items-center justify-between text-xs font-bold text-amber-800">
+                                    <span>Pemakaian Listrik</span>
+                                    <i class="fa-solid fa-bolt text-amber-600"></i>
+                                </div>
+                                <p class="mt-1.5 text-2xl font-black text-amber-900">
+                                    -<span id="petani-plts-discharge">{{ $latestPower?->battery_discharge_power !== null ? round($latestPower->battery_discharge_power) : '--' }}</span> <span class="text-xs font-bold text-amber-700">W</span>
+                                </p>
+                                <p class="mt-2 text-[11px] text-amber-900">Beban/Pompa: <strong id="petani-plts-load">{{ $latestPower?->load_power !== null ? round($latestPower->load_power) : '--' }}</strong> W</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 6. GRAFIK KELEMBAPAN TANAH (SEDERHANA 24 JAM) -->
                     <div class="rounded-3xl border border-stone-200 bg-white p-5 shadow-sm">
                         <div class="flex items-center justify-between border-b border-stone-100 pb-3">
                             <div>
@@ -887,6 +952,36 @@
                         heroDesc.textContent = 'Kadar air tanah optimal untuk pohon kopi Robusta. Tanaman tumbuh sehat.';
                         badgeM.textContent = 'Cukup Air';
                         badgeM.className = 'mt-2 text-[11px] font-bold text-emerald-600';
+                    }
+
+                    if (json.plts) {
+                        const p = json.plts;
+                        const setVal = (id, v, d = null) => {
+                            const el = document.getElementById(id);
+                            if (el) el.textContent = (v !== null && v !== undefined) ? (d !== null ? Number(v).toFixed(d) : Math.round(Number(v))) : '--';
+                        };
+                        setVal('petani-plts-soc', p.battery_soc);
+                        setVal('petani-plts-volt', p.battery_voltage, 1);
+                        setVal('petani-plts-charge', p.battery_charge_power);
+                        setVal('petani-plts-pv', p.pv_power);
+                        setVal('petani-plts-discharge', p.battery_discharge_power);
+                        setVal('petani-plts-load', p.load_power);
+
+                        const socBar = document.getElementById('petani-plts-soc-bar');
+                        if (socBar) {
+                            const pct = p.battery_soc !== null && p.battery_soc !== undefined ? Math.min(100, Math.max(0, Number(p.battery_soc))) : 0;
+                            socBar.style.width = `${pct}%`;
+                            socBar.className = `h-full rounded-full transition-all ${pct < 25 ? 'bg-rose-500' : pct < 50 ? 'bg-amber-500' : 'bg-emerald-500'}`;
+                        }
+                        const statusEl = document.getElementById('petani-plts-status');
+                        if (statusEl) {
+                            const labelMap = { Charging: 'Sedang Mengisi', Discharging: 'Sedang Dipakai', Standby: 'Standby' };
+                            statusEl.textContent = p.available ? (labelMap[p.battery_status] || 'Standby') : 'Belum Terhubung';
+                        }
+                        const descEl = document.getElementById('petani-plts-desc');
+                        if (descEl && p.available && p.updated_at) {
+                            descEl.textContent = `Daya inverter Deye 3.6kW • Update ${p.updated_at}`;
+                        }
                     }
 
                     if (json.pump_status !== undefined) {

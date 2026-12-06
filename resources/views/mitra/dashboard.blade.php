@@ -253,6 +253,45 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- Telemetri Energi PLTS & Baterai (Deye Off-Grid) -->
+                    <div class="rounded-2xl border border-amber-200/80 bg-white p-5 shadow-sm">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-stone-100 pb-3">
+                            <div>
+                                <h4 class="font-extrabold text-slate-900 text-sm flex items-center gap-2">
+                                    <i class="fa-solid fa-solar-panel text-amber-500"></i>
+                                    <span>Telemetri Energi PLTS &amp; Baterai (Deye Off-Grid)</span>
+                                </h4>
+                                <p id="mitra-plts-updated" class="text-xs text-slate-500 mt-0.5">
+                                    @if($latestPower)
+                                        Pembaruan inverter: {{ ($latestPower->source_collected_at ?? $latestPower->created_at)->copy()->timezone('Asia/Jakarta')->format('d M Y, H:i') }} WIB
+                                    @else
+                                        Menunggu sinkronisasi Deye Cloud / Solarman API oleh Admin
+                                    @endif
+                                </p>
+                            </div>
+                            <span id="mitra-plts-status" class="self-start sm:self-auto rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800 border border-amber-200">
+                                {{ $latestPower?->battery_status ?? 'Standby' }}
+                            </span>
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-4">
+                            <div class="rounded-xl bg-stone-50 p-4 border border-stone-200/70">
+                                <p class="text-xs font-semibold text-slate-500">Kapasitas Baterai (SOC)</p>
+                                <p class="mt-1 text-2xl font-black text-emerald-700"><span id="mitra-plts-soc">{{ $latestPower?->battery_soc !== null ? number_format($latestPower->battery_soc, 1) : '--' }}</span> <span class="text-xs font-medium text-slate-500">%</span></p>
+                                <p class="mt-2 text-[11px] text-slate-500">Tegangan: <strong id="mitra-plts-volt">{{ $latestPower?->battery_voltage !== null ? number_format($latestPower->battery_voltage, 1) : '--' }}</strong> V</p>
+                            </div>
+                            <div class="rounded-xl bg-emerald-50/50 p-4 border border-emerald-200/70">
+                                <p class="text-xs font-semibold text-emerald-800">Pemasukan (Charge &amp; PV)</p>
+                                <p class="mt-1 text-2xl font-black text-emerald-800"><span id="mitra-plts-charge">{{ $latestPower?->battery_charge_power !== null ? round($latestPower->battery_charge_power) : '--' }}</span> <span class="text-xs font-medium text-emerald-700">W</span></p>
+                                <p class="mt-2 text-[11px] text-emerald-800">Panel Surya (PV): <strong id="mitra-plts-pv">{{ $latestPower?->pv_power !== null ? round($latestPower->pv_power) : '--' }}</strong> W (<span id="mitra-plts-daily-pv">{{ $latestPower?->daily_pv_kwh !== null ? number_format($latestPower->daily_pv_kwh, 2) : '--' }}</span> kWh/hari)</p>
+                            </div>
+                            <div class="rounded-xl bg-amber-50/50 p-4 border border-amber-200/70">
+                                <p class="text-xs font-semibold text-amber-800">Penggunaan (Discharge &amp; Load)</p>
+                                <p class="mt-1 text-2xl font-black text-amber-800"><span id="mitra-plts-discharge">{{ $latestPower?->battery_discharge_power !== null ? round($latestPower->battery_discharge_power) : '--' }}</span> <span class="text-xs font-medium text-amber-700">W</span></p>
+                                <p class="mt-2 text-[11px] text-amber-900">Beban Aktif: <strong id="mitra-plts-load">{{ $latestPower?->load_power !== null ? round($latestPower->load_power) : '--' }}</strong> W (<span id="mitra-plts-daily-load">{{ $latestPower?->daily_load_kwh !== null ? number_format($latestPower->daily_load_kwh, 2) : '--' }}</span> kWh/hari)</p>
+                            </div>
+                        </div>
+                    </div>
                 </section>
 
                 <!-- ========================================================= -->
@@ -353,6 +392,8 @@
                                 <option value="ec">EC (µS/cm)</option>
                                 <option value="ph">pH</option>
                                 <option value="npk">NPK (mg/kg)</option>
+                                <option value="plts_soc">Baterai PLTS (% SOC)</option>
+                                <option value="plts_power">Daya PLTS: PV, Charge &amp; Beban (W)</option>
                             </select>
 
                             <!-- Range Selector -->
@@ -460,11 +501,13 @@
         let isFetching = false;
 
         const chartMetricsConfig = {
-            moisture: { labels: ['Kelembapan Tanah'], keys: ['moisture'], colors: ['#2563eb'], unit: '%' },
-            temperature: { labels: ['Suhu Tanah'], keys: ['temperature'], colors: ['#ea580c'], unit: '°C' },
-            ec: { labels: ['EC'], keys: ['ec'], colors: ['#d97706'], unit: 'µS/cm' },
-            ph: { labels: ['pH Tanah'], keys: ['ph'], colors: ['#7c3aed'], unit: 'pH' },
-            npk: { labels: ['Nitrogen', 'Fosfor', 'Kalium'], keys: ['nitrogen', 'phosphorus', 'potassium'], colors: ['#059669', '#0d9488', '#b45309'], unit: 'mg/kg' }
+            moisture: { labels: ['Kelembapan Tanah'], keys: ['moisture'], colors: ['#2563eb'], unit: '%', endpoint: '/api/sensor/history' },
+            temperature: { labels: ['Suhu Tanah'], keys: ['temperature'], colors: ['#ea580c'], unit: '°C', endpoint: '/api/sensor/history' },
+            ec: { labels: ['EC'], keys: ['ec'], colors: ['#d97706'], unit: 'µS/cm', endpoint: '/api/sensor/history' },
+            ph: { labels: ['pH Tanah'], keys: ['ph'], colors: ['#7c3aed'], unit: 'pH', endpoint: '/api/sensor/history' },
+            npk: { labels: ['Nitrogen', 'Fosfor', 'Kalium'], keys: ['nitrogen', 'phosphorus', 'potassium'], colors: ['#059669', '#0d9488', '#b45309'], unit: 'mg/kg', endpoint: '/api/sensor/history' },
+            plts_soc: { labels: ['Kapasitas Baterai SOC'], keys: ['battery_soc'], colors: ['#059669'], unit: '%', endpoint: '/api/power/history' },
+            plts_power: { labels: ['Panel Surya (PV)', 'Masuk Baterai', 'Pakai Baterai', 'Beban'], keys: ['pv_power', 'battery_charge_power', 'battery_discharge_power', 'load_power'], colors: ['#f59e0b', '#10b981', '#e11d48', '#2563eb'], unit: 'W', endpoint: '/api/power/history' }
         };
 
         function updateClock() {
@@ -552,6 +595,26 @@
 
                     const bar = document.getElementById('bar-moisture');
                     if (bar) bar.style.width = `${Math.min(100, Math.max(0, d.moisture || 0))}%`;
+
+                    if (json.plts) {
+                        const p = json.plts;
+                        const setVal = (id, v, dec = null) => {
+                            const el = document.getElementById(id);
+                            if (el) el.textContent = (v !== null && v !== undefined) ? (dec !== null ? Number(v).toFixed(dec) : Math.round(Number(v))) : '--';
+                        };
+                        setVal('mitra-plts-soc', p.battery_soc, 1);
+                        setVal('mitra-plts-volt', p.battery_voltage, 1);
+                        setVal('mitra-plts-charge', p.battery_charge_power);
+                        setVal('mitra-plts-pv', p.pv_power);
+                        setVal('mitra-plts-daily-pv', p.daily_pv_kwh, 2);
+                        setVal('mitra-plts-discharge', p.battery_discharge_power);
+                        setVal('mitra-plts-load', p.load_power);
+                        setVal('mitra-plts-daily-load', p.daily_load_kwh, 2);
+                        const st = document.getElementById('mitra-plts-status');
+                        if (st) st.textContent = p.available ? (p.battery_status || 'Standby') : 'Menunggu Data';
+                        const upd = document.getElementById('mitra-plts-updated');
+                        if (upd && p.available && p.updated_at) upd.textContent = `Pembaruan inverter: ${p.updated_at}`;
+                    }
                 }
             } catch (e) {
                 console.error('Fetch sensor error:', e);
@@ -584,10 +647,11 @@
         async function updateChartRealtime() {
             if (!chartInstance) return;
             try {
-                const res = await fetch(`/api/sensor/history?device_code=${encodeURIComponent(deviceCode)}&range=${chartRange}`, { cache: 'no-store' });
+                const cfg = chartMetricsConfig[chartMetric] || chartMetricsConfig.moisture;
+                const endpoint = cfg.endpoint || '/api/sensor/history';
+                const res = await fetch(`${endpoint}?device_code=${encodeURIComponent(deviceCode)}&range=${chartRange}`, { cache: 'no-store' });
                 const json = await res.json();
                 if (json.status === 'success' && json.data) {
-                    const cfg = chartMetricsConfig[chartMetric] || chartMetricsConfig.moisture;
                     if (Array.isArray(json.data)) {
                         const rows = json.data;
                         chartInstance.data.labels = rows.map(r => r.time || r.recorded_at || '');

@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\FirmwareController;
 Route::post('/sensor/store', [SensorController::class, 'store']);
 Route::get('/sensor/latest', [SensorController::class, 'getLatest']);
 Route::get('/sensor/history', [SensorController::class, 'getHistory']);
+Route::get('/power/history', [SensorController::class, 'getPowerHistory']);
 Route::get('/sensor/export-csv', [SensorController::class, 'exportCsv']);
 
 // Endpoint untuk ESP32 mengecek status pompa

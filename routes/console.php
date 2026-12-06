@@ -9,3 +9,4 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('sitani:run-schedules')->everyMinute()->withoutOverlapping();
+Schedule::command('sitani:sync-plts')->everyTwoMinutes()->withoutOverlapping();
